@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const APP = join(ROOT, "app");
@@ -146,6 +147,25 @@ test("the client uses the ttyd command bytes that the protocol test verifies", (
   assert.match(source, /windowTitle: "1"/);
   assert.match(source, /new WebSocket\(socketUrl\(\), \["tty"\]\)/);
   assert.match(source, /AuthToken/);
+});
+
+test("the client decodes the OSC 52 clipboard writes that tmux sends", () => {
+  const source = read("app/app.js");
+  const body = source.match(/function decodeClipboardPayload\(payload\) \{[\s\S]*?\n\}/);
+  assert.ok(body, "app.js should decode OSC 52 payloads");
+  assert.match(source, /OSC = \{ clipboard: 52 \}/);
+  assert.match(source, /registerOscHandler\(OSC\.clipboard/);
+
+  const decode = vm.runInThisContext(`const DECODER = new TextDecoder(); ${body[0]}; decodeClipboardPayload`);
+  const encode = (text) => Buffer.from(text, "utf8").toString("base64");
+
+  assert.equal(decode(`c;${encode("tmux copy\n")}`), "tmux copy\n");
+  assert.equal(decode(`p;${encode("primary")}`), "primary", "the selection name is not the payload");
+  assert.equal(decode(`c;${encode("héllo ☕")}`), "héllo ☕", "payloads are UTF-8, not Latin-1");
+  assert.equal(decode("c;?"), "", "a query asks for the clipboard; it does not set it");
+  assert.equal(decode("c;"), "");
+  assert.equal(decode("no separator"), "");
+  assert.equal(decode("c;not base64!"), "", "a broken payload must not throw into the parser");
 });
 
 test("the page is dark only", () => {

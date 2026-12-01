@@ -124,6 +124,10 @@ safe-area or soft-keyboard handling. `app/` replaces it with:
 - **Copy and paste keys** in the bottom bar: Paste reads the clipboard (with bracketed-paste
   wrapping when the program in the pty asks for it), Copy writes the current selection back.
   Paste needs a tap to satisfy iOS clipboard permission; Copy needs a selection first.
+- **Copies made inside the session reach the browser clipboard.** tmux copy-mode, neovim with
+  `clipboard=osc52`, and anything else that sends OSC 52 is decoded and written to the clipboard. A
+  browser that refuses the write, because the sequence carries no user activation, parks the text
+  until the next tap. For tmux, set `set-clipboard on` so a copy also fills the tmux buffer.
 - **One bottom bar on touch devices** holds Paste, Copy, and the keys — Esc, Tab, sticky Ctrl/Alt,
   arrows, Home, End, PgUp, PgDn, `|`, `-`, `/`, `~`. Sticky modifiers also apply to the next
   character typed on the soft keyboard, so Ctrl-C and Esc work in vim or tmux. There is no header;

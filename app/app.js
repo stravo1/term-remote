@@ -4,6 +4,7 @@
 // Client sends '0' + input and '1' + JSON resize; the JSON init frame has no prefix.
 const ENDPOINTS = { token: "/token", socket: "/ws" };
 const COMMAND = { input: "0", output: "0", resize: "1", windowTitle: "1" };
+const OSC = { clipboard: 52 };
 
 const FONT = { min: 9, max: 26, step: 1, initial: 13, storageKey: "term-remote:font-size" };
 const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 10000];
@@ -98,6 +99,27 @@ function applyModifiers(data, armed) {
     result = `\x1b${result}`;
   }
   return result;
+}
+
+// OSC 52 carries "<selection>;<base64>". Programs in the pty use it to set the
+// clipboard of the terminal they run in: tmux copy-mode with set-clipboard,
+// neovim with clipboard=osc52. A "?" payload asks for the clipboard instead.
+function decodeClipboardPayload(payload) {
+  const separator = payload.indexOf(";");
+  if (separator === -1) {
+    return "";
+  }
+  const data = payload.slice(separator + 1);
+  if (data.length === 0 || data === "?") {
+    return "";
+  }
+  try {
+    const binary = atob(data);
+    return DECODER.decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
+  } catch (error) {
+    console.warn("[terminal] unreadable clipboard payload", error);
+    return "";
+  }
 }
 
 // Maps the Espresso tokens to the xterm palette, so the terminal uses the
@@ -251,6 +273,18 @@ class TerminalView {
 
   onData(handler) {
     this.terminal.onData(handler);
+  }
+
+  // xterm.js has no clipboard of its own, so an unhandled OSC 52 is dropped and
+  // tmux copies never leave the pty. Consume the sequence either way.
+  onClipboard(handler) {
+    this.terminal.parser.registerOscHandler(OSC.clipboard, (payload) => {
+      const text = decodeClipboardPayload(payload);
+      if (text) {
+        handler(text);
+      }
+      return true;
+    });
   }
 
   onResize(handler) {
@@ -429,7 +463,10 @@ class TerminalApp {
     this.attempt = 0;
     this.retryTimer = null;
     this.noticeTimer = null;
+    this.pendingClipboard = null;
     this.retryButton.addEventListener("click", () => this.connect());
+    this.view.onClipboard((text) => this.writeClipboard(text, { isQuiet: true }));
+    this.wireClipboardFlush();
     this.wireInput();
     this.wireViewport();
     this.connect();
@@ -468,18 +505,42 @@ class TerminalApp {
       this.showNotice("Select text first: drag across the screen");
       return;
     }
+    if (await this.writeClipboard(selection)) {
+      this.view.clearSelection();
+    }
+  }
+
+  // OSC 52 arrives with no user activation, and a browser may refuse a write
+  // without one. A refusal parks the text until the next tap or key press,
+  // which supplies the activation the first attempt lacked.
+  async writeClipboard(text, { isQuiet = false } = {}) {
     if (!navigator.clipboard || !navigator.clipboard.writeText) {
       this.showNotice("Clipboard is not available here");
-      return;
+      return false;
     }
     try {
-      await navigator.clipboard.writeText(selection);
-      this.view.clearSelection();
-      this.showNotice("Copied");
+      await navigator.clipboard.writeText(text);
+      this.pendingClipboard = null;
+      if (!isQuiet) {
+        this.showNotice("Copied");
+      }
+      return true;
     } catch (error) {
       console.warn("[terminal] copy failed", error);
-      this.showNotice("Copy was not allowed");
+      this.pendingClipboard = text;
+      this.showNotice("Tap the screen once to finish the copy");
+      return false;
     }
+  }
+
+  wireClipboardFlush() {
+    const flush = () => {
+      if (this.pendingClipboard !== null) {
+        this.writeClipboard(this.pendingClipboard);
+      }
+    };
+    document.addEventListener("pointerdown", flush, true);
+    document.addEventListener("keydown", flush, true);
   }
 
   // A transient message in the same surface as the error overlay. It yields to
